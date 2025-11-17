@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Aplikasi OCR Struk Cerdas</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom styles for mobile app feel */
+        body {
+            background-color: #f7f7f7;
+            font-family: 'Inter', sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+            min-height: 100vh;
+            padding: 0;
+            margin: 0;
+        }
+        #app-container {
+            width: 100%;
+            max-width: 450px; /* Max width like a typical phone screen */
+            min-height: 100vh;
+            background-color: #ffffff;
+            box-shadow: 0 0 15px rgba(0, 0, 0, 0.1);
+            position: relative;
+        }
+        /* Style for the scrollable content area */
+        .scrollable-content {
+            padding-bottom: 60px; /* Space for the fixed footer */
+        }
+        /* Custom scrollbar for web view */
+        .scrollable-content::-webkit-scrollbar {
+            width: 0; /* Hide scrollbar for a cleaner mobile look */
+            background: transparent;
+        }
+        /* Style for the custom file input button */
+        .file-upload-label {
+            cursor: pointer;
+            padding: 12px 20px;
+            border-radius: 12px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            transition: background-color 0.3s;
+        }
+        .file-upload-input {
+            opacity: 0;
+            position: absolute;
+            z-index: -1;
+        }
+    </style>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'primary-purple': '#6A1B9A',
+                        'light-gray': '#F7F7F7',
+                        'accent-green': '#10B981',
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body>
+
+<div id="app-container">
+    <!-- Main content will be rendered here -->
+</div>
+
+<script>
+    const appContainer = document.getElementById('app-container');
+    
+    // API Constants
+    const apiKey = ""; // API key will be automatically provided by Canvas
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+    // --- Helper Functions ---
+
+    /**
+     * Display loading or error message (replacing alert)
+     */
+    function showMessage(message, type = 'info') {
+        const messageContainer = document.createElement('div');
+        messageContainer.className = `fixed bottom-20 left-1/2 transform -translate-x-1/2 p-3 rounded-lg shadow-xl text-white font-semibold z-50 transition-opacity duration-300 ${type === 'error' ? 'bg-red-500' : type === 'success' ? 'bg-green-500' : 'bg-gray-700'}`;
+        messageContainer.textContent = message;
+        appContainer.appendChild(messageContainer);
+        setTimeout(() => {
+            messageContainer.classList.add('opacity-0');
+            setTimeout(() => messageContainer.remove(), 300);
+        }, 3000);
+    }
+    
+    /**
+     * Converts an image File to Base64 format.
+     */
+    function fileToBase64(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.readAsDataURL(file);
+            reader.onload = () => {
+                // Remove the prefix data:image/png;base64, or similar
+                const base64String = reader.result.split(',')[1];
+                resolve(base64String);
+            };
+            reader.onerror = error => reject(error);
+        });
+    }
+
+    /**
+     * Mengubah data JSON hasil OCR menjadi format CSV dan memicu pengunduhan.
+     * HANYA mencakup daftar produk, tidak ada GRAND TOTAL.
+     */
+    function downloadCSV(data) {
+        let csvContent = "data:text/csv;charset=utf-8,";
+        
+        // Header CSV
+        csvContent += "Nama Produk,Harga Item\n";
+        
+        // Data Baris (Product List)
+        if (Array.isArray(data.produk)) {
+            data.produk.forEach(item => {
+                // Wrap text in quotes and escape internal quotes to handle commas in names
+                const nama = `"${item.nama_produk ? item.nama_produk.replace(/"/g, '""') : ''}"`;
+                const harga = `"${item.harga_item ? item.harga_item.replace(/"/g, '""') : ''}"`;
+                csvContent += `${nama},${harga}\n`;
+            });
+        }
+
+        // BARIS TOTAL DIHAPUS SESUAI PERMINTAAN USER
+
+        const encodedUri = encodeURI(csvContent);
+        const link = document.createElement("a");
+        link.setAttribute("href", encodedUri);
+        
+        // Generate filename with current date
+        const date = new Date().toISOString().slice(0, 10);
+        link.setAttribute("download", `struk_ocr_data_${date}.csv`);
+        
+        // Trigger download
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        
+        showMessage("Data berhasil diunduh sebagai CSV.", 'success');
+    }
+
+    /**
+     * Calls the Gemini API to perform OCR and extract structured data from the receipt image.
+     */
+    async function processReceiptOCR(base64Image, mimeType) {
+        const resultContainer = document.getElementById('ocr-result');
+        const generateButton = document.getElementById('ocr-generate-button');
+        if (!resultContainer || !generateButton) return;
+
+        // Disable button and show loading state
+        generateButton.disabled = true;
+        generateButton.textContent = 'Memproses...';
+        generateButton.classList.remove('bg-accent-green', 'hover:bg-green-600');
+        generateButton.classList.add('bg-gray-400', 'cursor-not-allowed');
+        
+        // Show loading screen
+        resultContainer.innerHTML = `
+            <div class="flex flex-col items-center justify-center p-8 bg-white rounded-xl shadow-inner">
+                <svg class="animate-spin h-8 w-8 text-accent-green" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                </svg>
+                <p class="mt-4 text-accent-green font-medium">AI sedang mengekstrak data struk...</p>
+            </div>
+        `;
+
+        const userPrompt = "Lakukan OCR pada gambar struk ini. Ekstrak daftar item produk beserta harganya, dan tentukan total harga (Grand Total). Pastikan Anda hanya mengambil nilai yang merupakan produk nyata, mengabaikan diskon, pajak, atau biaya pengiriman (kecuali jika itu adalah Grand Total). Output harus berupa objek JSON sesuai skema yang diberikan.";
+
+        // JSON Schema for structured output
+        const responseSchema = {
+            type: "OBJECT",
+            properties: {
+                total_harga: { type: "STRING", description: "Total harga akhir (Grand Total) dari struk, termasuk mata uangnya." },
+                produk: {
+                    type: "ARRAY",
+                    items: {
+                        type: "OBJECT",
+                        properties: {
+                            nama_produk: { type: "STRING" },
+                            harga_item: { type: "STRING", description: "Harga satuan atau subtotal item, termasuk mata uang." }
+                        },
+                        propertyOrdering: ["nama_produk", "harga_item"]
+                    }
+                }
+            },
+            propertyOrdering: ["total_harga", "produk"]
+        };
+
+        const payload = {
+            contents: [
+                {
+                    role: "user",
+                    parts: [
+                        { text: userPrompt },
+                        {
+                            inlineData: {
+                                mimeType: mimeType,
+                                data: base64Image
+                            }
+                        }
+                    ]
+                }
+            ],
+            generationConfig: {
+                responseMimeType: "application/json",
+                responseSchema: responseSchema
+            }
+        };
+
+        let jsonResponse = null;
+        let maxRetries = 3;
+        let delay = 1000;
+
+        for (let i = 0; i < maxRetries; i++) {
+            try {
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const result = await response.json();
+                const jsonText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+
+                if (jsonText) {
+                    jsonResponse = JSON.parse(jsonText);
+                    break; 
+                } else {
+                    throw new Error("API response does not have valid JSON text.");
+                }
+
+            } catch (error) {
+                console.error("Failed to call Gemini API:", error);
+                if (i < maxRetries - 1) {
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    delay *= 2; 
+                } else {
+                    showMessage("Gagal melakukan OCR setelah beberapa kali coba.", 'error');
+                }
+            }
+        }
+        
+        // Restore button state
+        generateButton.disabled = false;
+        generateButton.textContent = 'Dapatkan Hasil OCR';
+        generateButton.classList.remove('bg-gray-400', 'cursor-not-allowed');
+        generateButton.classList.add('bg-accent-green', 'hover:bg-green-600');
+
+        if (jsonResponse) {
+            displayOCRResult(jsonResponse);
+        } else {
+            resultContainer.innerHTML = `<p class="text-red-500 font-medium p-4 bg-red-100 rounded-lg">Gagal mendapatkan hasil OCR. Coba lagi atau gunakan gambar struk yang lebih jelas.</p>`;
+        }
+    }
+
+    /**
+     * Displays the JSON result from OCR and adds the download button.
+     */
+    function displayOCRResult(data) {
+        const resultContainer = document.getElementById('ocr-result');
+        
+        // Ensure data.produk is an array before mapping
+        const productListHtml = Array.isArray(data.produk) ? data.produk.map(item => `
+            <li class="flex justify-between items-start border-b border-gray-100 py-2">
+                <span class="text-base text-gray-700 font-medium">${item.nama_produk || 'Nama Produk Tidak Ditemukan'}</span>
+                <span class="text-base text-primary-purple font-semibold">${item.harga_item || '-'}</span>
+            </li>
+        `).join('') : '<p class="text-gray-500">Tidak ada produk yang terekstrak.</p>';
+
+        resultContainer.innerHTML = `
+            <div class="bg-white p-5 rounded-xl shadow-lg border-t-4 border-accent-green">
+                <h2 class="text-xl font-bold text-accent-green mb-4 flex items-center">
+                    <svg class="w-6 h-6 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path></svg>
+                    Data Struk Terekstrak
+                </h2>
+                
+                <h3 class="text-lg font-semibold text-gray-800 mt-4 mb-2">Item Produk:</h3>
+                <ul class="list-none space-y-1">
+                    ${productListHtml}
+                </ul>
+
+                <div class="mt-4 pt-4 border-t-2 border-accent-green/50 flex justify-between items-center">
+                    <span class="text-lg font-bold text-gray-800">TOTAL AKHIR (Grand Total):</span>
+                    <span class="text-2xl font-extrabold text-primary-purple">${data.total_harga || 'Total Tidak Ditemukan'}</span>
+                </div>
+                
+                <details class="mt-4 p-2 bg-gray-50 rounded-lg">
+                    <summary class="text-sm font-medium text-gray-600 cursor-pointer">Lihat Data Mentah (JSON)</summary>
+                    <pre class="mt-2 p-2 text-xs bg-gray-100 rounded overflow-x-auto text-gray-800">${JSON.stringify(data, null, 2)}</pre>
+                </details>
+
+                <!-- NEW DOWNLOAD BUTTON -->
+                <div class="mt-6 flex justify-end">
+                    <button id="download-csv-button" class="bg-primary-purple text-white p-2 px-4 rounded-lg font-semibold text-sm shadow-md hover:bg-purple-700 transition duration-150 flex items-center">
+                        <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+                        Unduh CSV
+                    </button>
+                </div>
+            </div>
+        `;
+
+        // Attach event listener to the new button
+        document.getElementById('download-csv-button').addEventListener('click', () => {
+            downloadCSV(data);
+        });
+    }
+
+    /**
+     * Renders the dedicated OCR Input view.
+     */
+    function renderOCRInput() {
+        appContainer.innerHTML = `
+            <div class="detail-header bg-accent-green p-5 pt-10 rounded-b-xl shadow-md flex flex-col items-center relative">
+                <h1 class="text-2xl font-bold text-white text-center mt-4">OCR Struk Cerdas 🧾</h1>
+                <p class="text-sm text-white/80 mt-1">Ekstrak Produk & Total Harga dengan AI</p>
+            </div>
+            <div class="scrollable-content p-4 overflow-y-auto">
+                <div class="mb-6 p-4 bg-green-50 rounded-lg border border-accent-green/30">
+                    <p class="text-sm text-gray-700 font-medium">Langkah 1: Unggah gambar struk yang jelas. <br>Langkah 2: Klik 'Dapatkan Hasil OCR' untuk memulai ekstraksi data terstruktur.</p>
+                </div>
+
+                <div class="flex flex-col items-center space-y-4 mb-6">
+                    <input type="file" id="receipt-file-input" accept="image/*" class="file-upload-input" />
+                    
+                    <label for="receipt-file-input" class="file-upload-label bg-primary-purple text-white shadow-lg hover:bg-purple-700">
+                        <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
+                        Pilih Gambar Struk
+                    </label>
+                    
+                    <img id="image-preview" class="hidden w-full max-h-64 object-contain rounded-lg shadow-md border border-gray-200" alt="Pratinjau Gambar Struk">
+                    <p id="file-name" class="text-sm text-gray-500 hidden"></p>
+                </div>
+                
+                <button id="ocr-generate-button" disabled class="w-full bg-gray-400 text-white p-3 rounded-xl font-bold shadow-md cursor-not-allowed">
+                    Dapatkan Hasil OCR
+                </button>
+
+                <div id="ocr-result" class="mt-8">
+                    <!-- OCR results will be rendered here -->
+                </div>
+                
+                <div class="h-10"></div> <!-- Spacer for footer -->
+            </div>
+        `;
+
+        const fileInput = document.getElementById('receipt-file-input');
+        const imagePreview = document.getElementById('image-preview');
+        const fileNameElement = document.getElementById('file-name');
+        const generateButton = document.getElementById('ocr-generate-button');
+        
+        let uploadedFile = null;
+
+        fileInput.addEventListener('change', (event) => {
+            const file = event.target.files[0];
+            if (file) {
+                uploadedFile = file;
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    imagePreview.src = e.target.result;
+                    imagePreview.classList.remove('hidden');
+                    fileNameElement.textContent = `File: ${file.name}`;
+                    fileNameElement.classList.remove('hidden');
+                    
+                    // Enable the generate button
+                    generateButton.disabled = false;
+                    generateButton.classList.remove('bg-gray-400', 'cursor-not-allowed');
+                    generateButton.classList.add('bg-accent-green', 'hover:bg-green-600');
+
+                    document.getElementById('ocr-result').innerHTML = ''; // Clear previous results
+                };
+                reader.readAsDataURL(file);
+            } else {
+                // Reset state
+                uploadedFile = null;
+                imagePreview.classList.add('hidden');
+                fileNameElement.classList.add('hidden');
+                generateButton.disabled = true;
+                generateButton.classList.remove('bg-accent-green', 'hover:bg-green-600');
+                generateButton.classList.add('bg-gray-400', 'cursor-not-allowed');
+            }
+        });
+
+        generateButton.addEventListener('click', async () => {
+            if (!uploadedFile) {
+                showMessage("Mohon unggah gambar struk terlebih dahulu.", 'error');
+                return;
+            }
+
+            try {
+                const base64Data = await fileToBase64(uploadedFile);
+                await processReceiptOCR(base64Data, uploadedFile.type);
+            } catch (error) {
+                console.error('Error during OCR process:', error);
+                showMessage("Terjadi kesalahan saat memproses file.", 'error');
+            }
+        });
+    }
+
+    // --- Initialization ---
+    // Start the application by rendering the OCR input view directly
+    window.onload = renderOCRInput;
+</script>
+
+</body>
+</html>
